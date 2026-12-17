@@ -2,7 +2,7 @@ const CopyWebpackPlugin = require("copy-webpack-plugin");
 const path = require("path");
 
 module.exports = {
-    target: "node",
+    target: "web",
     mode: "development",
     entry: {
         "content-script": "./src/content-script.ts",

@@ -1,142 +1,22 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Modal } from "./modal";
 import { ProfileForm } from "./profile-form";
 import { DateTimeForm } from "./date-time-form";
 import { AppointmentSearch } from "./appointment-search";
+import { getDoctors, getAppointments, bookAppointment, validateProfile } from "./api";
+import { SearchRunner } from "./search-runner";
 
 const PROFILES_KEY = "gorzdrav_profiles";
+const IDLE: SearchState = { phase: "idle", message: "", candidate: null };
 
-// Функции для работы с API и хранилищем, перенесены из content-script
 async function getProfiles(): Promise<Profile[]> {
     const result = await chrome.storage.local.get(PROFILES_KEY);
-    return result[PROFILES_KEY] || [];
+    if (!Array.isArray(result[PROFILES_KEY])) return [];
+    return result[PROFILES_KEY].map((profile: Profile) => ({ ...profile, id: String(profile.id), lpu: String(profile.lpu) }));
 }
 
 async function saveProfiles(profiles: Profile[]): Promise<void> {
     await chrome.storage.local.set({ [PROFILES_KEY]: profiles });
-}
-
-async function validateProfileWithApi(profileData: Omit<Profile, "id">): Promise<{ success: boolean; message?: string; id?: string }> {
-    const toApiDate = (isoDate: string) => `${isoDate}T00:00:00`;
-    const toApiDateValue = (isoDate: string) => {
-        const [year, month, day] = isoDate.split("-");
-        return `${day}.${month}.${year}`;
-    };
-
-    const params = new URLSearchParams({
-        lpuId: profileData.lpu,
-        lastName: profileData.lastName,
-        firstName: profileData.firstName,
-        middleName: profileData.middleName,
-        birthdate: toApiDate(profileData.birthDate),
-        birthdateValue: toApiDateValue(profileData.birthDate),
-    });
-
-    const url = `https://gorzdrav.spb.ru/_api/api/v2/patient/search?${params.toString()}`;
-
-    try {
-        const response = await fetch(url);
-        if (!response.ok) {
-            throw new Error(`Ошибка сети: ${response.statusText}`);
-        }
-        const data = await response.json();
-
-        if (data.success === true) {
-            const patientId = data.result;
-            return { success: true, id: patientId };
-        } else {
-            return { success: false, message: data.message || "Неизвестная ошибка валидации." };
-        }
-    } catch (error) {
-        console.error("Gorzdrav helper: API validation error", error);
-        return { success: false, message: "Не удалось проверить анкету. Проверьте подключение к интернету или попробуйте позже." };
-    }
-}
-
-async function getDoctorsBySpeciality(lpuId: string, specialityId: string): Promise<any[]> {
-    const url = `https://gorzdrav.spb.ru/_api/api/v2/schedule/lpu/${lpuId}/speciality/${specialityId}/doctors`;
-    try {
-        const response = await fetch(url);
-        if (!response.ok) {
-            throw new Error(`Сетевая ошибка: ${response.statusText}`);
-        }
-        const data = await response.json();
-
-        if (data.success && Array.isArray(data.result)) {
-            return data.result;
-        } else {
-            console.error("Gorzdrav helper: Ошибка API при получении врачей", data.message);
-            return [];
-        }
-    } catch (error) {
-        console.error("Gorzdrav helper: Ошибка при получении врачей", error);
-        return [];
-    }
-}
-
-async function getAvailableAppointments(lpuId: string, doctorId: string): Promise<AppointmentSlot[]> {
-    const url = `https://gorzdrav.spb.ru/_api/api/v2/schedule/lpu/${lpuId}/doctor/${doctorId}/appointments`;
-    try {
-        const response = await fetch(url);
-        if (!response.ok) {
-            throw new Error(`Сетевая ошибка: ${response.statusText}`);
-        }
-        const data = await response.json();
-
-        if (data.success && Array.isArray(data.result)) {
-            return data.result;
-        } else {
-            console.error("Gorzdrav helper: Ошибка API при получении талонов", data.message);
-            return [];
-        }
-    } catch (error) {
-        console.error("Gorzdrav helper: Ошибка при получении талонов", error);
-        return [];
-    }
-}
-
-async function bookAppointment(
-    lpuId: string,
-    profile: Profile,
-    appointment: AppointmentSlot
-): Promise<{ success: boolean; message?: string }> {
-    const url = "https://gorzdrav.spb.ru/_api/api/v2/appointment/create";
-    const toApiDate = (isoDate: string) => `${isoDate}T00:00:00`;
-
-    const payload = {
-        lpuId: lpuId,
-        patientId: profile.id,
-        appointmentId: appointment.id,
-        recipientEmail: profile.email,
-        patientLastName: profile.lastName,
-        patientFirstName: profile.firstName,
-        patientMiddleName: profile.middleName,
-        patientBirthdate: toApiDate(profile.birthDate),
-        room: appointment.room,
-        num: appointment.number === null ? null : appointment.number.toString(),
-        address: appointment.address,
-        visitDate: appointment.visitStart,
-        esiaId: null,
-        referralId: null,
-        ipmpiCardId: null,
-    };
-
-    try {
-        const response = await fetch(url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-        });
-        const data = await response.json();
-        if (data.success) {
-            const successMessage = `Талон для ${profile.lastName} ${profile.firstName} на ${appointment.visitStart} в кабинет ${appointment.room} успешно забронирован!`;
-            return { success: true, message: data.message || successMessage };
-        }
-        return { success: false, message: data.message || "Неизвестная ошибка бронирования." };
-    } catch (error) {
-        console.error("Gorzdrav helper: Ошибка при бронировании талона", error);
-        return { success: false, message: "Сетевая ошибка при бронировании." };
-    }
 }
 
 export const App: React.FC<{ lpuId: string }> = ({ lpuId }) => {
@@ -144,233 +24,157 @@ export const App: React.FC<{ lpuId: string }> = ({ lpuId }) => {
     const [isListModalOpen, setListModalOpen] = useState(false);
     const [isFormModalOpen, setFormModalOpen] = useState(false);
     const [editingProfile, setEditingProfile] = useState<Profile | null>(null);
-    const [isDateTimeModalOpen, setDateTimeModalOpen] = useState(false);
-    const [selectedDoctorId, setSelectedDoctorId] = useState<string | null>(null);
-    const [isSearching, setIsSearching] = useState(false);
-    const [foundAppointment, setFoundAppointment] = useState<AppointmentSlot | null>(null);
-    const [searchStatusMessage, setSearchStatusMessage] = useState("");
-    const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
-    const [selectedSpecialityId, setSelectedSpecialityId] = useState<string | null>(null);
-
-    const searchIntervalRef = React.useRef<NodeJS.Timeout | null>(null);
+    const [profileSaving, setProfileSaving] = useState(false);
+    const [target, setTarget] = useState<AppointmentTarget | null>(null);
+    const [doctors, setDoctors] = useState<Doctor[]>([]);
+    const [doctorsLoading, setDoctorsLoading] = useState(false);
+    const [doctorsError, setDoctorsError] = useState("");
+    const [doctorRetry, setDoctorRetry] = useState(0);
+    const [error, setError] = useState("");
+    const [search, setSearch] = useState<SearchState>(IDLE);
+    const [lastSelection, setLastSelection] = useState<AppointmentSelection | null>(null);
+    const runner = useMemo(() => new SearchRunner({ getAppointments, bookAppointment, onUpdate: setSearch }), []);
 
     const loadProfiles = useCallback(async () => {
-        const allProfiles = await getProfiles();
-        setProfiles(allProfiles.filter(p => p.lpu === lpuId));
+        try {
+            const allProfiles = await getProfiles();
+            setProfiles(allProfiles.filter(profile => profile.lpu === lpuId));
+            setError("");
+        } catch {
+            setError("Не удалось прочитать сохранённые анкеты. Попробуйте перезагрузить страницу.");
+        }
     }, [lpuId]);
 
-    const handleOpenDateTimeModal = useCallback((event: Event) => {
-        const customEvent = event as CustomEvent;
-        const { doctorId, specialityId } = customEvent.detail;
-        if (doctorId) {
-            setSelectedDoctorId(doctorId);
-            setSelectedSpecialityId(null);
-            setIsSearching(false);
-            setFoundAppointment(null);
-            if (profiles.length > 0) setSelectedProfileId(profiles[0].id);
-            setDateTimeModalOpen(true);
-        } else if (specialityId) {
-            setSelectedDoctorId(null);
-            setSelectedSpecialityId(specialityId);
-            setIsSearching(false);
-            setFoundAppointment(null);
-            if (profiles.length > 0) setSelectedProfileId(profiles[0].id);
-            setDateTimeModalOpen(true);
-        }
-    }, []);
-
     useEffect(() => {
-        document.addEventListener("openDateTimeModal", handleOpenDateTimeModal);
-        return () => {
-            document.removeEventListener("openDateTimeModal", handleOpenDateTimeModal);
+        void loadProfiles();
+        const handleStorage = (changes: { [key: string]: chrome.storage.StorageChange }, area: string) => {
+            if (area === "local" && changes[PROFILES_KEY]) void loadProfiles();
         };
-    }, [handleOpenDateTimeModal]);
-
-
-    useEffect(() => {
-        loadProfiles();
+        chrome.storage.onChanged.addListener(handleStorage);
+        return () => chrome.storage.onChanged.removeListener(handleStorage);
     }, [loadProfiles]);
 
-    const handleAddNew = () => {
-        setEditingProfile(null);
-        setFormModalOpen(true);
-    };
+    useEffect(() => {
+        const open = (event: Event) => {
+            const detail = (event as CustomEvent<AppointmentTarget>).detail;
+            if (!detail || (!detail.doctorId && !detail.specialityId) || !runner.cancel()) return;
+            setSearch(IDLE);
+            setLastSelection(null);
+            setDoctors([]);
+            setDoctorsError("");
+            setDoctorsLoading(!detail.doctorId);
+            setTarget(detail);
+        };
+        document.addEventListener("openDateTimeModal", open);
+        return () => document.removeEventListener("openDateTimeModal", open);
+    }, [runner]);
 
-    const handleEdit = (profile: Profile) => {
-        setEditingProfile(profile);
-        setFormModalOpen(true);
-    };
+    useEffect(() => () => runner.dispose(), [runner]);
 
-    const handleDelete = async (profileId: string) => {
-        if (confirm("Вы уверены, что хотите удалить эту анкету?")) {
-            const allProfiles = await getProfiles();
-            const updatedProfiles = allProfiles.filter(p => p.id !== profileId);
-            await saveProfiles(updatedProfiles);
-            loadProfiles();
+    useEffect(() => {
+        const controller = new AbortController();
+        setDoctorsError("");
+        if (!target) return;
+        if (target.doctorId) {
+            setDoctors([{ id: String(target.doctorId), name: target.doctorName || "Выбранный врач" }]);
+            setDoctorsLoading(false);
+        } else if (target.specialityId) {
+            setDoctorsLoading(true);
+            getDoctors(lpuId, target.specialityId, controller.signal)
+                .then(result => { if (!controller.signal.aborted) setDoctors(result); })
+                .catch(error => {
+                    if (!controller.signal.aborted) setDoctorsError(error instanceof Error ? error.message : "Не удалось загрузить врачей.");
+                })
+                .finally(() => { if (!controller.signal.aborted) setDoctorsLoading(false); });
         }
+        return () => controller.abort();
+    }, [target, lpuId, doctorRetry]);
+
+    const saveProfile = async (profileData: Omit<Profile, "id" | "lpu"> | Profile) => {
+        const normalized = {
+            ...profileData, lpu: lpuId,
+            lastName: profileData.lastName.trim(), firstName: profileData.firstName.trim(),
+            middleName: profileData.middleName.trim(), email: profileData.email.trim(), phone: profileData.phone.trim(),
+        };
+        const patientId = await validateProfile(normalized);
+        const allProfiles = await getProfiles();
+        const previousId = "id" in profileData ? profileData.id : null;
+        const updated = allProfiles.filter(profile => !(profile.lpu === lpuId && (profile.id === previousId || profile.id === patientId)));
+        updated.push({ ...normalized, id: patientId });
+        await saveProfiles(updated);
+        await loadProfiles();
+        setFormModalOpen(false);
+        setListModalOpen(true);
     };
 
     const handleSave = async (profileData: Omit<Profile, "id" | "lpu"> | Profile) => {
-        const allProfiles = await getProfiles();
-        const profileWithLpu = { ...profileData, lpu: lpuId };
-
-        const validationResult = await validateProfileWithApi(profileWithLpu);
-        if (!validationResult.success) {
-            alert(`Ошибка: ${validationResult.message}`);
-            return;
-        }
-
-        if ("id" in profileData && profileData.id) {
-            // Update
-            // Используем ID от API, если он есть, иначе оставляем старый
-            const newId = validationResult.id || profileData.id;
-            const updatedProfile: Profile = { ...(profileData as Profile), id: newId, lpu: lpuId };
-
-            const updatedProfiles = allProfiles.map(p => p.id === profileData.id ? updatedProfile : p);
-            await saveProfiles(updatedProfiles);
-        } else {
-            // Add
-            // Используем ID от API, если он есть, иначе генерируем локально как раньше
-            const id = validationResult.id || Date.now().toString();
-            const newProfile: Profile = { ...profileData, id: id, lpu: lpuId };
-            allProfiles.push(newProfile);
-            await saveProfiles(allProfiles);
-        }
-
-        setFormModalOpen(false);
-        loadProfiles();
+        setProfileSaving(true);
+        try { await saveProfile(profileData); }
+        finally { setProfileSaving(false); }
     };
 
-    const stopSearch = useCallback(() => {
-        if (searchIntervalRef.current) {
-            clearInterval(searchIntervalRef.current);
-            searchIntervalRef.current = null;
+    const handleDelete = async (profileId: string) => {
+        if (!confirm("Удалить эту анкету?")) return;
+        try {
+            const allProfiles = await getProfiles();
+            await saveProfiles(allProfiles.filter(profile => !(profile.id === profileId && profile.lpu === lpuId)));
+            await loadProfiles();
+        } catch {
+            setError("Не удалось удалить анкету. Попробуйте ещё раз.");
         }
-        setIsSearching(false);
-    }, []);
-
-    const handleCancelSearch = () => {
-        stopSearch();
-        setSearchStatusMessage("");
-        setDateTimeModalOpen(false);
     };
 
-    const handleDateTimeConfirm = (data: { date: string; time: string; profileId: string }) => {
-        if ((!selectedDoctorId && !selectedSpecialityId) || !data.profileId) return;
-
-        const selectedProfile = profiles.find(p => p.id === data.profileId);
-        if (!selectedProfile) {
-            alert("Выбранный профиль не найден.");
-            return;
-        }
-        setSelectedProfileId(data.profileId);
-
-        setIsSearching(true);
-        setSearchStatusMessage("Идет поиск доступных талонов...");
-
-        const requestedDateTime = new Date(`${data.date}T${data.time}`);
-
-        const intervalInSec = 10;
-
-        const search = async () => {
-            console.log("Выполняется поиск талонов...");
-            let suitableAppointment: AppointmentSlot | undefined;
-
-            if (selectedDoctorId) {
-                const appointments = await getAvailableAppointments(lpuId, selectedDoctorId);
-                suitableAppointment = appointments
-                    .filter(slot => new Date(slot.visitStart) >= requestedDateTime)
-                    .sort((a, b) => new Date(a.visitStart).getTime() - new Date(b.visitStart).getTime())[0];
-            } else if (selectedSpecialityId) {
-                const doctors = await getDoctorsBySpeciality(lpuId, selectedSpecialityId);
-                for (const doctor of doctors) {
-                    const appointments = await getAvailableAppointments(lpuId, doctor.id);
-                    const found = appointments
-                        .filter(slot => new Date(slot.visitStart) >= requestedDateTime)
-                        .sort((a, b) => new Date(a.visitStart).getTime() - new Date(b.visitStart).getTime())[0];
-                    if (found) {
-                        suitableAppointment = found;
-                        break;
-                    }
-                }
-            }
-
-            if (suitableAppointment) {
-                stopSearch();
-                setFoundAppointment(suitableAppointment);
-                setSearchStatusMessage(`Найден талон! Бронируем на ${selectedProfile.lastName}...`);
-                const bookingResult = await bookAppointment(lpuId, selectedProfile, suitableAppointment);
-                setSearchStatusMessage(bookingResult.message || "Статус бронирования неизвестен.");
-            } else {
-                setSearchStatusMessage(`Свободных талонов нет. Следующая попытка через ${intervalInSec} секунд...`);
-            }
-        };
-
-        search(); // Первый запуск
-        searchIntervalRef.current = setInterval(search, intervalInSec * 1000); // Повторять каждые 30 секунд
+    const closeSearch = () => {
+        if (!runner.cancel()) return;
+        setTarget(null);
+        setSearch(IDLE);
     };
 
-    useEffect(() => {
-        // Очистка интервала при размонтировании компонента
-        return () => {
-            stopSearch();
-        };
-    }, [stopSearch]);
+    const handleConfirm = (selection: AppointmentSelection) => {
+        if (search.phase !== "idle") return;
+        const profile = profiles.find(profile => profile.id === selection.profileId);
+        const selected = new Set(selection.doctorIds);
+        const selectedDoctors = doctors.filter(doctor => selected.has(doctor.id));
+        const notBefore = new Date(`${selection.date}T${selection.time}`).getTime();
+        if (!profile || !selectedDoctors.length || selectedDoctors.length !== selected.size || !Number.isFinite(notBefore)) return;
+        setLastSelection(selection);
+        runner.start({ lpuId, profile, doctors: selectedDoctors, notBefore });
+    };
 
     return (
         <>
-            <button
-                id="gz-manager-btn"
-                className="gz-profile-btn"
-                onClick={() => setListModalOpen(true)}
-            >
-                Управление анкетами
-            </button>
-
+            <button id="gz-manager-btn" className="gz-profile-btn" onClick={() => setListModalOpen(true)}>Управление анкетами</button>
+            {error && <div className="gz-storage-error" role="alert">{error}</div>}
             <Modal id="gz-list-modal" show={isListModalOpen} onClose={() => setListModalOpen(false)}>
-                <h2>Анкеты</h2>
+                <h2>Анкеты этой поликлиники</h2>
                 <div id="gz-profile-list">
-                    {profiles.length === 0 ? (
-                        <p>У вас пока нет сохраненных анкет для этого ЛПУ.</p>
-                    ) : (
-                        profiles.map(profile => (
-                            <div key={profile.id} className="gz-profile-list-item">
-                                <span>{profile.lastName} {profile.firstName}</span>
-                                <div>
-                                    <button onClick={() => handleEdit(profile)}>✏️</button>
-                                    <button onClick={() => handleDelete(profile.id)}>🗑️</button>
-                                </div>
+                    {profiles.length === 0 ? <p>У вас пока нет анкет для этого ЛПУ.</p> : profiles.map(profile => (
+                        <div key={profile.id} className="gz-profile-list-item">
+                            <span>{profile.lastName} {profile.firstName}</span>
+                            <div>
+                                <button aria-label="Редактировать анкету" onClick={() => { setEditingProfile(profile); setListModalOpen(false); setFormModalOpen(true); }}>✏️</button>
+                                <button aria-label="Удалить анкету" onClick={() => void handleDelete(profile.id)}>🗑️</button>
                             </div>
-                        ))
-                    )}
+                        </div>
+                    ))}
                 </div>
-                <hr />
-                <button onClick={handleAddNew}>Добавить анкету</button>
-                <button onClick={() => setListModalOpen(false)}>Закрыть</button>
+                <div className="gz-form-buttons">
+                    <button onClick={() => { setEditingProfile(null); setListModalOpen(false); setFormModalOpen(true); }}>Добавить анкету</button>
+                    <button onClick={() => setListModalOpen(false)}>Закрыть</button>
+                </div>
             </Modal>
-
-            <Modal id="gz-form-modal" show={isFormModalOpen} onClose={() => setFormModalOpen(false)}>
-                <ProfileForm
-                    profile={editingProfile}
-                    onSave={handleSave}
-                    onCancel={() => setFormModalOpen(false)}
-                />
+            <Modal id="gz-form-modal" show={isFormModalOpen} onClose={() => { if (!profileSaving) setFormModalOpen(false); }}>
+                <ProfileForm profile={editingProfile} onSave={handleSave} onCancel={() => setFormModalOpen(false)} />
             </Modal>
-
-            <Modal id="gz-datetime-modal" show={isDateTimeModalOpen} onClose={handleCancelSearch}>
-                {isSearching || searchStatusMessage ? (
-                    <AppointmentSearch
-                        statusMessage={searchStatusMessage}
-                        foundAppointment={foundAppointment}
-                        onCancel={handleCancelSearch}
-                    />
+            <Modal id="gz-datetime-modal" show={target !== null} onClose={closeSearch}>
+                {search.phase !== "idle" ? (
+                    <AppointmentSearch state={search} onCancel={closeSearch} onBack={() => setSearch(IDLE)} />
                 ) : (
-                    <DateTimeForm
-                        onConfirm={handleDateTimeConfirm}
-                        profiles={profiles}
-                        selectedProfileId={selectedProfileId}
-                        onCancel={handleCancelSearch}
-                    />
+                    <DateTimeForm onConfirm={handleConfirm} profiles={profiles} doctors={doctors}
+                        multipleDoctors={!target?.doctorId} specialityName={target?.specialityName}
+                        doctorsLoading={doctorsLoading} doctorsError={doctorsError}
+                        onRetryDoctors={() => setDoctorRetry(value => value + 1)} initialSelection={lastSelection}
+                        onCancel={closeSearch} onAddProfile={() => { closeSearch(); setEditingProfile(null); setFormModalOpen(true); }} />
                 )}
             </Modal>
         </>

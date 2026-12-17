@@ -1,4 +1,8 @@
 /* Основная кнопка управления */
+#gorzdrav-helper-root {
+    font: 15px/1.45 Arial, sans-serif;
+}
+
 .gz-profile-btn {
     position: fixed;
     bottom: 20px;
@@ -37,8 +41,11 @@
     background: white;
     padding: 20px;
     border-radius: 8px;
-    min-width: 400px;
-    max-width: 90%;
+    width: 580px;
+    max-width: calc(100vw - 32px);
+    max-height: calc(100vh - 40px);
+    overflow-y: auto;
+    box-sizing: border-box;
     box-shadow: 0 5px 15px rgba(0, 0, 0, 0.3);
     color: #333;
 }
@@ -92,11 +99,16 @@
     gap: 15px;
 }
 
-.gz-profile-form input {
+.gz-profile-form h2, .gz-profile-form p { margin: 0; }
+
+.gz-profile-form input:not([type="checkbox"]),
+.gz-profile-form select {
     padding: 10px;
     border: 1px solid #ccc;
     border-radius: 4px;
     font-size: 16px;
+    width: 100%;
+    box-sizing: border-box;
 }
 
 .gz-form-buttons {
@@ -104,10 +116,103 @@
     justify-content: flex-end;
     gap: 10px;
     margin-top: 10px;
+    flex-wrap: wrap;
 }
 
 .gz-form-buttons button[type="submit"] {
     background-color: #28a745;
     color: white;
     border-color: #28a745;
+}
+
+.gz-profile-form label:not(.gz-doctor-option) {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.gz-doctor-picker {
+    min-width: 0;
+    padding: 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+}
+
+.gz-doctor-list {
+    max-height: 220px;
+    overflow-y: auto;
+    margin-top: 10px;
+}
+
+.gz-doctor-option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 4px;
+    cursor: pointer;
+    font-size: 15px;
+}
+
+.gz-doctor-option input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    margin: 0;
+    accent-color: #007bff;
+}
+
+.gz-doctor-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.gz-hint {
+    color: #526074;
+    font-size: 14px;
+    line-height: 1.5;
+    margin: 0;
+}
+
+.gz-error, .gz-storage-error {
+    color: #a61b1b;
+}
+
+.gz-notice {
+    padding: 12px;
+    border-radius: 6px;
+    background: #f0f5fc;
+}
+
+.gz-notice p { margin: 4px 0 10px; }
+
+.gz-modal-content button:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+}
+
+.gz-appointment-btn {
+    background: #007bff;
+    border: 0;
+    border-radius: 5px;
+    color: #fff;
+    cursor: pointer;
+    padding: 9px 14px;
+    margin: 6px;
+    font: inherit;
+}
+
+.gz-appointment-btn:hover { background: #0056b3; }
+
+.gz-speciality-toolbar { margin: 12px 0; }
+
+.gz-storage-error {
+    position: fixed;
+    right: 20px;
+    bottom: 80px;
+    max-width: 360px;
+    padding: 12px;
+    background: #fff;
+    border: 1px solid #a61b1b;
+    z-index: 10001;
 }

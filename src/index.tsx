@@ -1,97 +1,99 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./app";
+import { parseRouteHash } from "./route";
 import "./styles.css";
 
-
-function getLpuFromUrl(): string | null {
-    try {
-        const hash = decodeURIComponent(window.location.hash.substring(1));
-        if (!hash) return null;
-        const params = JSON.parse(hash);
-        const lpuParam = params.find((p: object) => "lpu" in p);
-        return lpuParam ? lpuParam.lpu : null;
-    } catch (e) {
-        console.error("Gorzdrav helper: Error parsing URL hash", e);
-        return null;
-    }
-}
-
 let root: ReactDOM.Root | null = null;
+let lastRoute = "";
+let scheduled = false;
 
-function renderAppointmentButtons() {
-    try {
-        const hash = decodeURIComponent(window.location.hash.substring(1));
-        if (hash.includes("speciality")) {
-            const doctorElements = document.querySelectorAll(".service-doctor[data-doctor-id]");
+function openTarget(event: MouseEvent, target: AppointmentTarget) {
+    event.preventDefault();
+    event.stopPropagation();
+    document.dispatchEvent(new CustomEvent("openDateTimeModal", { detail: target }));
+}
 
-            doctorElements.forEach(doctorElement => {
-                const buttonsContainer = doctorElement.querySelector(".service-doctor-top__buttons");
-                if (buttonsContainer && !buttonsContainer.querySelector(".gz-appointment-btn")) {
-                    const appointmentButton = document.createElement("button");
-                    appointmentButton.innerText = "Запись";
-                    appointmentButton.className = "gz-appointment-btn";
-                    const doctorId = (doctorElement as HTMLElement).dataset.doctorId;
+function makeButton(label: string, target: AppointmentTarget): HTMLButtonElement {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.className = "gz-appointment-btn";
+    button.addEventListener("click", event => openTarget(event, target));
+    return button;
+}
 
-                    appointmentButton.onclick = () => {
-                        const event = new CustomEvent("openDateTimeModal", { detail: { doctorId } });
-                        document.dispatchEvent(event);
-                    };
-                    buttonsContainer.appendChild(appointmentButton);
-                }
-            });
-        } else if (hash.includes("lpu")) {
-            const specialityElements = document.querySelectorAll(".service-speciality[data-speciality-id]");
-
-            specialityElements.forEach(specialityElement => {
-                console.log(specialityElement);
-                if (!specialityElement.querySelector(".gz-appointment-btn")) {
-                    const appointmentButton = document.createElement("button");
-                    appointmentButton.innerText = "Запись";
-                    appointmentButton.className = "gz-appointment-btn";
-                    const specialityId = (specialityElement as HTMLElement).dataset.specialityId;
-
-                    appointmentButton.onclick = () => {
-                        const event = new CustomEvent("openDateTimeModal", { detail: { specialityId } });
-                        document.dispatchEvent(event);
-                    };
-                    specialityElement.appendChild(appointmentButton);
-                }
-            });
+function renderAppointmentButtons(route: ScheduleRoute) {
+    if (!route.lpu) return;
+    document.querySelectorAll<HTMLElement>(".service-speciality[data-speciality-id]").forEach(element => {
+        if (element.querySelector(".gz-appointment-btn")) return;
+        const specialityId = element.dataset.specialityId;
+        if (!specialityId) return;
+        const specialityName = element.dataset.specialityName
+            || element.querySelector(".service-speciality__title")?.textContent?.trim();
+        element.appendChild(makeButton("Выбрать врачей для записи", { specialityId, specialityName }));
+    });
+    document.querySelectorAll<HTMLElement>(".service-doctor[data-doctor-id]").forEach(element => {
+        const buttons = element.querySelector(".service-doctor-top__buttons");
+        if (!buttons || buttons.querySelector(".gz-appointment-btn")) return;
+        const doctorId = element.dataset.doctorId;
+        if (!doctorId) return;
+        const doctorName = element.dataset.doctorName
+            || element.querySelector(".service-doctor__title, .service-doctor__name, .service-doctor-top__name")?.textContent?.trim();
+        buttons.appendChild(makeButton("Запись", { doctorId, doctorName }));
+    });
+    // На шаге выбора врача специализации уже скрыты, поэтому дублируем вход над списком.
+    const firstDoctor = document.querySelector(".service-doctor[data-doctor-id]");
+    if (route.speciality && firstDoctor?.parentElement) {
+        let toolbar = document.getElementById("gz-speciality-toolbar");
+        if (!toolbar) {
+            toolbar = document.createElement("div");
+            toolbar.id = "gz-speciality-toolbar";
+            toolbar.className = "gz-speciality-toolbar";
+            firstDoctor.parentElement.insertBefore(toolbar, firstDoctor);
         }
-    } catch (e) {
-        console.error("Gorzdrav helper: Error rendering appointment buttons", e);
+        if (toolbar.dataset.specialityId !== route.speciality) {
+            toolbar.dataset.specialityId = route.speciality;
+            toolbar.replaceChildren(makeButton("Запись к выбранным врачам", { specialityId: route.speciality }));
+        }
+    } else {
+        document.getElementById("gz-speciality-toolbar")?.remove();
     }
 }
 
-function renderApp() {
+function render() {
+    scheduled = false;
     const rootElement = document.getElementById("gorzdrav-helper-root");
-    if (!rootElement) {
-        console.error("Gorzdrav helper: Root element not found!");
-        return;
+    if (!rootElement) return;
+    if (!root) root = ReactDOM.createRoot(rootElement);
+    const route = parseRouteHash(window.location.hash);
+    const visible = window.location.pathname.replace(/\/$/, "") === "/service-free-schedule" && !!route.lpu;
+    const routeKey = visible ? `${route.lpu}:${route.speciality || ""}` : "";
+    // Обычные изменения DOM сайта не должны заново рендерить приложение.
+    if (lastRoute !== routeKey) {
+        lastRoute = routeKey;
+        root.render(<React.StrictMode>{visible ? <App key={routeKey} lpuId={route.lpu!} /> : null}</React.StrictMode>);
     }
-
-    if (!root) {
-        root = ReactDOM.createRoot(rootElement);
-    }
-
-    const lpuId = getLpuFromUrl();
-    const shouldBeVisible = window.location.href.startsWith("https://gorzdrav.spb.ru/service-free-schedule") && lpuId;
-
-    root.render(
-        <React.StrictMode>
-            {shouldBeVisible && lpuId ? <App lpuId={lpuId} /> : null}
-        </React.StrictMode>
-    );
+    if (visible) renderAppointmentButtons(route);
 }
 
-function mainRender() {
-    renderApp();
-    renderAppointmentButtons();
+function scheduleRender() {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(render);
 }
 
 export function initReactApp() {
-    mainRender();
-    window.addEventListener("hashchange", mainRender, false);
-    new MutationObserver(mainRender).observe(document.body, { childList: true, subtree: true });
+    render();
+    window.addEventListener("hashchange", scheduleRender);
+    window.addEventListener("popstate", scheduleRender);
+    new MutationObserver(records => {
+        const appRoot = document.getElementById("gorzdrav-helper-root");
+        const outsideApp = records.some(record => {
+            if (appRoot?.contains(record.target)) return false;
+            const changed = [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)];
+            return changed.some(node => !(node instanceof Element && (node.matches(".gz-appointment-btn, #gz-speciality-toolbar") || node.closest("#gz-speciality-toolbar"))));
+        });
+        if (outsideApp) scheduleRender();
+    }).observe(document.body, { childList: true, subtree: true });
 }
